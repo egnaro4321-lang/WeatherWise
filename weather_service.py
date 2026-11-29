@@ -5,6 +5,7 @@ import os
 from typing import Any
 
 import requests
+import streamlit as st
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -32,13 +33,19 @@ def validate_city_name(city: str) -> str:
 
 
 def _api_key() -> str:
-    """Read the key at runtime so it is never hard-coded in source."""
+    """Read the key from the environment or Streamlit's secure secrets store."""
     key = os.getenv("OPENWEATHER_API_KEY")
     if not key:
+        try:
+            key = st.secrets.get("OPENWEATHER_API_KEY")
+        except Exception:
+            key = None
+    if not key:
         raise WeatherAPIError(
-            "API key not found. Add OPENWEATHER_API_KEY to your .env file."
+            "API key not found. Add OPENWEATHER_API_KEY to your .env file "
+            "or Streamlit app secrets."
         )
-    return key
+    return str(key)
 
 
 def _request(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -107,7 +114,6 @@ def get_five_day_forecast(latitude: float, longitude: float) -> list[dict[str, A
 
         summaries = []
         for date_key, entries in list(grouped.items())[:5]:
-            # Use the entry nearest midday as the representative condition.
             representative = min(
                 entries,
                 key=lambda item: abs(
