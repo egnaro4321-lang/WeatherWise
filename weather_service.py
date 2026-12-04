@@ -1,4 +1,4 @@
-"""Functions for validating locations and communicating with OpenWeatherMap."""
+"""Weather service layer for the WeatherWise Streamlit application."""
 from collections import defaultdict
 from datetime import datetime, timezone
 import os
@@ -33,7 +33,7 @@ def validate_city_name(city: str) -> str:
 
 
 def _api_key() -> str:
-    """Read the key from the environment or Streamlit's secure secrets store."""
+    """Read the key from environment variables or Streamlit secrets."""
     key = os.getenv("OPENWEATHER_API_KEY")
     if not key:
         try:
@@ -49,7 +49,7 @@ def _api_key() -> str:
 
 
 def _request(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Make a safe HTTP request and translate common failures into clear errors."""
+    """Make an HTTP request and translate common failures into clear messages."""
     request_params = {**params, "appid": _api_key()}
     try:
         response = requests.get(
@@ -62,7 +62,12 @@ def _request(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
         if response.status_code == 429:
             raise WeatherAPIError("The weather API rate limit was reached. Try again later.")
         response.raise_for_status()
-        return response.json()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise WeatherAPIError("The weather service returned an unexpected response.")
+        return payload
+    except WeatherAPIError:
+        raise
     except requests.Timeout as exc:
         raise WeatherAPIError("The weather service timed out. Please try again.") from exc
     except requests.ConnectionError as exc:
@@ -75,41 +80,50 @@ def _request(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
         raise WeatherAPIError("The weather service returned invalid data.") from exc
 
 
+def _local_time(timestamp: int, offset: int) -> str:
+    """Format a Unix timestamp using the location's UTC offset."""
+    return datetime.fromtimestamp(timestamp + offset, tz=timezone.utc).strftime("%I:%M %p")
+
+
 def get_current_weather(city: str) -> dict[str, Any]:
-    """Fetch current conditions for a city and return normalized values."""
+    """Fetch current conditions and return normalized, display-ready values."""
     city = validate_city_name(city)
     data = _request("weather", {"q": city, "units": "metric"})
     try:
+        offset = int(data.get("timezone", 0))
+        sys_data = data["sys"]
+        weather = data["weather"][0]
+        visibility = data.get("visibility")
         return {
             "city": data["name"],
-            "country": data["sys"]["country"],
+            "country": sys_data["country"],
             "temperature": float(data["main"]["temp"]),
             "feels_like": float(data["main"]["feels_like"]),
             "humidity": int(data["main"]["humidity"]),
             "pressure": int(data["main"]["pressure"]),
             "wind_speed": float(data["wind"]["speed"]),
-            "description": data["weather"][0]["description"],
-            "condition_code": int(data["weather"][0]["id"]),
+            "wind_direction": data.get("wind", {}).get("deg"),
+            "description": weather["description"],
+            "condition_code": int(weather["id"]),
             "coordinates": data["coord"],
-            "observed_at": datetime.fromtimestamp(
-                data["dt"] + data["timezone"], tz=timezone.utc
-            ).strftime("%d %b %Y, %I:%M %p"),
+            "cloudiness": data.get("clouds", {}).get("all", 0),
+            "visibility_km": round(float(visibility) / 1000, 1) if visibility is not None else None,
+            "sunrise": _local_time(int(sys_data["sunrise"]), offset) if sys_data.get("sunrise") else None,
+            "sunset": _local_time(int(sys_data["sunset"]), offset) if sys_data.get("sunset") else None,
+            "observed_at": _local_time(int(data["dt"]), offset),
         }
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise WeatherAPIError("The current-weather response was incomplete.") from exc
 
 
 def get_five_day_forecast(latitude: float, longitude: float) -> list[dict[str, Any]]:
-    """Fetch 3-hour forecast data and summarize it into five local calendar days."""
-    data = _request(
-        "forecast",
-        {"lat": latitude, "lon": longitude, "units": "metric"},
-    )
+    """Summarize three-hour forecast entries into local calendar days."""
+    data = _request("forecast", {"lat": latitude, "lon": longitude, "units": "metric"})
     try:
-        timezone_offset = int(data["city"]["timezone"])
+        offset = int(data["city"]["timezone"])
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in data["list"]:
-            local_dt = datetime.fromtimestamp(item["dt"] + timezone_offset, tz=timezone.utc)
+            local_dt = datetime.fromtimestamp(item["dt"] + offset, tz=timezone.utc)
             grouped[local_dt.strftime("%Y-%m-%d")].append(item)
 
         summaries = []
@@ -117,19 +131,17 @@ def get_five_day_forecast(latitude: float, longitude: float) -> list[dict[str, A
             representative = min(
                 entries,
                 key=lambda item: abs(
-                    datetime.fromtimestamp(item["dt"] + timezone_offset, tz=timezone.utc).hour - 12
+                    datetime.fromtimestamp(item["dt"] + offset, tz=timezone.utc).hour - 12
                 ),
             )
             local_date = datetime.strptime(date_key, "%Y-%m-%d")
             summaries.append({
                 "day": local_date.strftime("%a, %d %b"),
-                "min_temp": min(item["main"]["temp_min"] for item in entries),
-                "max_temp": max(item["main"]["temp_max"] for item in entries),
+                "min_temp": min(float(item["main"]["temp_min"]) for item in entries),
+                "max_temp": max(float(item["main"]["temp_max"]) for item in entries),
                 "description": representative["weather"][0]["description"],
                 "condition_code": int(representative["weather"][0]["id"]),
-                "rain_probability": round(
-                    max(item.get("pop", 0) for item in entries) * 100
-                ),
+                "rain_probability": round(max(float(item.get("pop", 0)) for item in entries) * 100),
             })
         return summaries
     except (KeyError, IndexError, TypeError, ValueError) as exc:
@@ -137,7 +149,7 @@ def get_five_day_forecast(latitude: float, longitude: float) -> list[dict[str, A
 
 
 def weather_icon(condition_code: int) -> str:
-    """Map OpenWeatherMap condition-code ranges to simple emoji icons."""
+    """Map OpenWeatherMap condition-code ranges to simple weather icons."""
     if 200 <= condition_code < 300:
         return "⛈️"
     if 300 <= condition_code < 600:
