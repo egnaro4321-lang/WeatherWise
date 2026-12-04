@@ -1,5 +1,4 @@
 """WeatherWise: a polished Streamlit weather dashboard."""
-from datetime import datetime
 import streamlit as st
 
 from weather_service import (
@@ -127,7 +126,7 @@ if result:
         m4.metric("☁️ Cloud cover", f"{current.get('cloudiness', '—')}%")
         visibility = current.get("visibility_km")
         m5.metric("👁️ Visibility", f"{visibility:.1f} km" if visibility is not None else "—")
-        m6.metric("🌅 Sunrise", current.get("sunrise", "—"))
+        m6.metric("🌅 Sunrise", current.get("sunrise") or "—")
 
     st.divider()
     st.subheader("Your 5-day outlook")
@@ -142,8 +141,7 @@ if result:
                 for day in forecast
             ],
         }
-        chart_labels = [day["day"] for day in forecast]
-        st.line_chart(chart_data, x_label="Forecast day", y_label=f"Temperature ({unit})")
+        st.line_chart(chart_data, y_label=f"Temperature ({unit})")
         cards = st.columns(len(forecast))
         for col, day in zip(cards, forecast):
             with col:
