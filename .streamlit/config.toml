@@ -1,0 +1,1 @@
+[theme]\nprimaryColor = "#2467A5"\nbackgroundColor = "#F8FBFF"\nsecondaryBackgroundColor = "#EAF2FC"\ntextColor = "#142B49"\nfont = "sans serif"\n\n[server]\nheadless = true\n
